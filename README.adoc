@@ -18,16 +18,21 @@ These scripts support both Unix-like systems (Bash) and Windows (PowerShell).
 +
 [source,shell]
 ----
-docker run --privileged -v /var/run/docker.sock:/var/run/docker.sock --rm -it lhotari/pulsar-release-validation:v2 docker ps
+docker run --privileged -v /var/run/docker.sock:/var/run/docker.sock --rm -it lhotari/pulsar-release-validation-base:v1 docker ps
 ----
 * Bash (for Unix-like systems) or PowerShell 7+ (for Windows)
 * Fast internet connection for downloading the validation docker image and Pulsar release
-** The link:https://hub.docker.com/r/lhotari/pulsar-release-validation/tags[validation docker image] includes a snapshot of the majority of the maven dependencies (for Pulsar 4.x) and Gradle dependencies (for Pulsar 5.x) required to build Pulsar.
-** The Pulsar build will download the remaining dependencies at build time.
-** The validation scripts use Java 21 for all Pulsar versions.
+* The validation scripts use Java 21 for all Pulsar versions.
 
 [[usage]]
 == Usage
+
+[NOTE]
+====
+Starting with Pulsar 5.0, IO connectors are released separately in `apache/pulsar-connectors` (PIP-465).
+The validation script skips Cassandra connector validation for Pulsar 5.0+ and validates only the core release artifacts.
+Connectors should be validated separately as part of the `pulsar-connectors` release.
+====
 
 [[repo-setup]]
 === Clone or download the repository
@@ -97,52 +102,6 @@ Examples:
 
 # Validate release candidate 2 of version 4.0.3
 .\scripts\validate_pulsar_release_in_docker.ps1 4.0.3 2 | Tee-Object -FilePath "validate_pulsar_release_$(Get-Date -Format 'yyyy-MM-dd_HH-mm-ss').log"
-----
-
-[[maven-cache]]
-=== Dependency Cache
-
-The validation script uses persistent Docker volumes to hold Maven and Gradle repository caches to speed up the build process of subsequent release candidate validations.
-The Maven cache volume is named `pulsar_release_validation_m2_cache` and is mounted at `/root/.m2` for Pulsar 4.x and earlier releases.
-The Gradle cache volume is named `pulsar_release_validation_gradle_cache` and is mounted at `/root/.gradle` for Pulsar 5.x and later releases.
-The volumes are created automatically when the first release candidate validation is run.
-The volumes' contents are primed with the maven and Gradle dependencies included in the validation docker image. However, since the images don't include all dependencies, the cache volume solution effectively prevents the "downloading the internet" problem when validating release candidates.
-
-If you'd like to delete the cache volumes, you can do so with the following command:
-
-[source,shell]
-----
-docker volume rm pulsar_release_validation_m2_cache pulsar_release_validation_gradle_cache
-----
-
-To verify the disk usage of the cache volumes, you can run the following command:
-
-[source,shell]
-----
-docker system df -v | grep -E "pulsar_release_validation_(m2|gradle)_cache"
-----
-
-To get a shell into a container with the cache volumes mounted, you can run the following command:
-
-[source,shell]
-----
-docker run --rm -it -v pulsar_release_validation_m2_cache:/root/.m2 -v pulsar_release_validation_gradle_cache:/root/.gradle lhotari/pulsar-release-validation-base /bin/bash
-----
-
-In the container shell, you can inspect the contents of the cache volumes with:
-
-[source,shell]
-----
-find /root/.m2/repository
-find /root/.gradle/caches
-----
-
-To disable the Maven repository cache or Gradle cache, set the following environment variables:
-
-[source,shell]
-----
-export PULSAR_RELEASE_VALIDATION_M2_CACHE_VOLUME=none
-export PULSAR_RELEASE_VALIDATION_GRADLE_CACHE_VOLUME=none
 ----
 
 [[alternative-validation]]
