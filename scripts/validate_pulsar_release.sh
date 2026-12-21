@@ -4,11 +4,13 @@
 # https://pulsar.apache.org/contribute/validate-release-candidate/
 # Script supports Linux and MacOS
 # Tested with MacOS with the following homebrew packages:
-# brew install wget gnupg coreutils jq
-# In Linux, you will need curl, jq, wget, netcat and gpg packages installed.
+# brew install wget gnupg coreutils jq zip
+# In Linux, you will need curl, jq, wget, netcat, zip, gpg packages installed.
 # Installing the packages for Ubuntu:
-# sudo apt-get install wget gpg netcat-openbsd curl jq
-# In addition, you will need to have a working docker installation, as well as maven (mvn) and Java installed
+# sudo apt-get install wget gpg netcat-openbsd curl jq zip
+# In addition, you will need to have a working docker installation, as well as Java 21 installed.
+# Pulsar 5.0 and later build with Gradle using the bundled Gradle wrapper (./gradlew).
+# Older Pulsar releases build with Maven and additionally require maven (mvn) to be installed.
 # Please check https://pulsar.apache.org/contribute/setup-buildtools/ for installing build tools.
 #
 # There's also another script that can run this script in a Docker container when docker-in-docker support is available.
@@ -17,6 +19,31 @@
 #
 RETRY_CMD="$0 $@"
 COMPLETED=0
+
+is_pulsar_5_or_later() {
+    local version="$1"
+    local major="${version%%.*}"
+    [[ "$major" =~ ^[0-9]+$ ]] && (( major >= 5 ))
+}
+
+check_java_requirement() {
+    local java_version
+    if ! java_version=$(java -version 2>&1); then
+        echo "Java 21 is required for Pulsar release validation, but 'java -version' failed." >&2
+        return 1
+    fi
+    local java_major
+    java_major=$(printf '%s\n' "$java_version" | sed -nE 's/.*version "([0-9]+).*/\1/p' | head -n 1)
+    if [[ -z "$java_major" ]]; then
+        echo "Unable to determine the Java version from 'java -version' output." >&2
+        return 1
+    fi
+    if [[ "$java_major" != "21" ]]; then
+        echo "Java 21 is required for Pulsar release validation. Found: $(printf '%s\n' "$java_version" | head -n 1)" >&2
+        echo "Switch to Java 21 (for example: sdk use java 21) and retry." >&2
+        return 1
+    fi
+}
 
 while [[ "$1" =~ ^- && ! "$1" == "--" ]]; do
     case "$1" in
@@ -45,17 +72,17 @@ if [[ "$1" == '--' ]]; then shift; fi
 
 if [[ ! $CHECK_PARAMS ]]; then
     # check if required commands are installed
-    required_commands=("wget" "gpg" "nc" "curl" "jq" "mvn" "java" "docker")
+    required_commands=("wget" "gpg" "nc" "curl" "jq" "java" "docker" "zip")
     for cmd in "${required_commands[@]}"; do
         if ! command -v "$cmd" &> /dev/null; then
             echo "$cmd could not be found. Please install $cmd and retry." >&2
             if [[ "$OSTYPE" == "darwin"* ]]; then
                 echo "Tested with MacOS and homebrew."
                 echo "Go to https://brew.sh/ and install homebrew then run:"
-                echo "brew install wget gnupg coreutils jq"
+                echo "brew install wget gnupg coreutils jq zip"
             elif [[ "$OSTYPE" == "linux"* ]]; then
                 echo "Tested with Ubuntu with the following packages:"
-                echo "sudo apt-get install wget gpg netcat-openbsd curl jq"
+                echo "sudo apt-get install wget gpg netcat-openbsd curl jq zip"
             else
                 echo "Please install $cmd using your package manager"
             fi
@@ -99,6 +126,15 @@ if [[ ! $LOCAL ]]; then
 
     BASE_URL=https://dist.apache.org/repos/dist/dev/pulsar/pulsar-$VERSION-candidate-$CANDIDATE
 
+    check_java_requirement || exit 1
+
+    if is_pulsar_5_or_later "$VERSION"; then
+        VERIFY_CASSANDRA_CONNECTOR=false
+        echo "Skipping Cassandra connector download and validation: Pulsar 5.0+ no longer ships IO connectors in the main release (PIP-465)."
+    else
+        VERIFY_CASSANDRA_CONNECTOR=true
+    fi
+
     # Download the release tarballs
     for file in apache-pulsar-$VERSION-bin.tar.gz apache-pulsar-$VERSION-bin.tar.gz.asc \
     apache-pulsar-$VERSION-bin.tar.gz.sha512 apache-pulsar-$VERSION-src.tar.gz apache-pulsar-$VERSION-src.tar.gz.asc \
@@ -106,10 +142,12 @@ if [[ ! $LOCAL ]]; then
         wget -nv --show-progress --progress=bar:force:noscroll -c $BASE_URL/$file
     done
 
-    for file in pulsar-io-cassandra-$VERSION.nar pulsar-io-cassandra-$VERSION.nar.asc \
-    pulsar-io-cassandra-$VERSION.nar.sha512; do
-        wget -nv --show-progress --progress=bar:force:noscroll -c $BASE_URL/connectors/$file
-    done
+    if [[ "$VERIFY_CASSANDRA_CONNECTOR" == "true" ]]; then
+        for file in pulsar-io-cassandra-$VERSION.nar pulsar-io-cassandra-$VERSION.nar.asc \
+        pulsar-io-cassandra-$VERSION.nar.sha512; do
+            wget -nv --show-progress --progress=bar:force:noscroll -c $BASE_URL/connectors/$file
+        done
+    fi
 
     # Import the Pulsar KEYS
     gpg --import <(curl https://dist.apache.org/repos/dist/release/pulsar/KEYS)
@@ -119,8 +157,10 @@ if [[ ! $LOCAL ]]; then
     sha512sum -c apache-pulsar-$VERSION-bin.tar.gz.sha512
     gpg --verify apache-pulsar-$VERSION-src.tar.gz.asc
     sha512sum -c apache-pulsar-$VERSION-src.tar.gz.sha512
-    gpg --verify pulsar-io-cassandra-$VERSION.nar.asc
-    cat pulsar-io-cassandra-$VERSION.nar.sha512 | sed 's/\.\/connectors\///' | sha512sum -c -
+    if [[ "$VERIFY_CASSANDRA_CONNECTOR" == "true" ]]; then
+        gpg --verify pulsar-io-cassandra-$VERSION.nar.asc
+        cat pulsar-io-cassandra-$VERSION.nar.sha512 | sed 's/\.\/connectors\///' | sha512sum -c -
+    fi
 
     if [[ -d apache-pulsar-$VERSION ]]; then
         rm -rf apache-pulsar-$VERSION
@@ -132,28 +172,62 @@ if [[ ! $LOCAL ]]; then
         tar xvf apache-pulsar-$VERSION-src.tar.gz
     fi
 
-    if [[ ! -f apache-pulsar-$VERSION-src/build_ok && ! $SKIP_BUILD ]]; then
-        cd apache-pulsar-$VERSION-src
-        mvn -B -ntp -T 1C clean install -DskipTests
+    PULSAR_SRC_DIR="$PWD/apache-pulsar-$VERSION-src"
+
+    if [[ ! -f "$PULSAR_SRC_DIR/build_ok" && ! $SKIP_BUILD ]]; then
+        cd "$PULSAR_SRC_DIR"
+        if [[ -f gradlew ]]; then
+            echo "Building with Gradle"
+            bash ./gradlew --no-daemon --console=plain clean assemble
+        else
+            if ! command -v mvn &> /dev/null; then
+                echo "mvn could not be found. This Pulsar release builds with Maven; please install mvn and retry." >&2
+                exit 1
+            fi
+            echo "Building with Maven"
+            mvn -B -ntp -T 1C clean install -DskipTests
+        fi
         touch build_ok
         cd ..
     fi
 
-    if [[ ! -d apache-pulsar-$VERSION/connectors ]]; then
+    if [[ "$VERIFY_CASSANDRA_CONNECTOR" == "true" && ! -d apache-pulsar-$VERSION/connectors ]]; then
         mkdir apache-pulsar-$VERSION/connectors
         cp pulsar-io-cassandra-$VERSION.nar apache-pulsar-$VERSION/connectors
     fi
 
     cd apache-pulsar-$VERSION
-else 
+else
     DISTFILE=$1
     CASSANDRA_NAR_FILE=$2
     WORKING_DIR=${3:-"${WORKING_DIR}"}
 
-    if [[ ! ( -f "$DISTFILE" && -f "$CASSANDRA_NAR_FILE" ) ]]; then
-        echo "Usage: $(basename "$0") --local <apache-pulsar-*-bin.tar.gz> <pulsar-io-cassandra-*.nar> (<working_dir>)"
+    if [[ ! -f "$DISTFILE" ]]; then
+        echo "Usage: $(basename "$0") --local <apache-pulsar-*-bin.tar.gz> [pulsar-io-cassandra-*.nar] (<working_dir>)"
+        echo "The Cassandra connector NAR is optional for Pulsar 5.0+."
         exit 1
     fi
+
+    LOCAL_VERSION=$(basename "$DISTFILE" | sed -n 's/^apache-pulsar-\(.*\)-bin\.tar\.gz$/\1/p')
+    if is_pulsar_5_or_later "$LOCAL_VERSION"; then
+        if [[ -n "$CASSANDRA_NAR_FILE" ]]; then
+            if [[ ! -f "$CASSANDRA_NAR_FILE" ]]; then
+                echo "Cassandra connector NAR file not found: $CASSANDRA_NAR_FILE" >&2
+                exit 1
+            fi
+            VERIFY_CASSANDRA_CONNECTOR=true
+        else
+            VERIFY_CASSANDRA_CONNECTOR=false
+        fi
+    else
+        if [[ ! -f "$CASSANDRA_NAR_FILE" ]]; then
+            echo "Usage: $(basename "$0") --local <apache-pulsar-*-bin.tar.gz> <pulsar-io-cassandra-*.nar> (<working_dir>)"
+            exit 1
+        fi
+        VERIFY_CASSANDRA_CONNECTOR=true
+    fi
+
+    check_java_requirement || exit 1
 
     if [[ $CHECK_PARAMS ]]; then
         echo "${WORKING_DIR}"
@@ -168,8 +242,10 @@ else
     echo "Working directory: $WORKING_DIR"
     tar zvxf "$DISTFILE" -C "$WORKING_DIR"
     PULSAR_HOME=$(ls -d "$WORKING_DIR"/apache-pulsar-*)
-    mkdir "$PULSAR_HOME"/connectors
-    cp "$CASSANDRA_NAR_FILE" "$PULSAR_HOME"/connectors/
+    if [[ "$VERIFY_CASSANDRA_CONNECTOR" == "true" ]]; then
+        mkdir -p "$PULSAR_HOME"/connectors
+        cp "$CASSANDRA_NAR_FILE" "$PULSAR_HOME"/connectors/
+    fi
     cd "$PULSAR_HOME"
 fi
 
@@ -188,11 +264,15 @@ kill_processes() {
     else
         echo "In case of transient errors in validation, you can retry with this command:"
         echo "rm -rf $WORKING_DIR"
-        echo "$0" --local "$DISTFILE" "$CASSANDRA_NAR_FILE"
+        if [[ -n "$CASSANDRA_NAR_FILE" ]]; then
+            echo "$0" --local "$DISTFILE" "$CASSANDRA_NAR_FILE"
+        else
+            echo "$0" --local "$DISTFILE"
+        fi
     fi
     echo "Delete working directory manually to clean up:"
     echo "rm -rf $WORKING_DIR"
-    if [[ $COMPLETED -eq 0 ]]; then
+    if [[ $COMPLETED -eq 0 && "$VERIFY_CASSANDRA_CONNECTOR" == "true" ]]; then
         NAR_DIR="${TMPDIR:-"/tmp"}/pulsar-nar"
         if [[ -d "$NAR_DIR" ]]; then
             echo "Sometimes extracted Pulsar nar files get corrupted. If you get an error 'Cannot resolve type description for org.apache.pulsar.io.cassandra.CassandraStringSink', you can try to remove the nar extraction directory with this command:"
@@ -231,7 +311,9 @@ done
 
 curl http://${PULSAR_HOST}:8080/status.html
 
-grep "Found connector ConnectorDefinition(name=cassandra" standalone.log
+if [[ "$VERIFY_CASSANDRA_CONNECTOR" == "true" ]]; then
+    grep "Found connector ConnectorDefinition(name=cassandra" standalone.log
+fi
 
 nc -vz4 ${PULSAR_HOST} 6650
 
@@ -284,23 +366,24 @@ if [[ "$(grep "got message" consume.log | wc -l)" -ne 10 ]]; then
 fi
 sleep 5
 
-CASSANDRA_HOST=localhost
-if [[ -z "$DOCKER_NETWORK" ]]; then
-    docker run -d --rm --name=cassandra$$ -p 9042:9042 cassandra:3.11
-else
-    docker run -d --rm --name=cassandra$$ --network ${DOCKER_NETWORK} cassandra:3.11
-    CASSANDRA_HOST=cassandra$$
-fi
-echo "Wait 20 seconds"
-sleep 20
-docker exec cassandra$$ nodetool status
-docker exec -i cassandra$$ cqlsh localhost <<EOF
+if [[ "$VERIFY_CASSANDRA_CONNECTOR" == "true" ]]; then
+    CASSANDRA_HOST=localhost
+    if [[ -z "$DOCKER_NETWORK" ]]; then
+        docker run -d --rm --name=cassandra$$ -p 9042:9042 cassandra:3.11
+    else
+        docker run -d --rm --name=cassandra$$ --network ${DOCKER_NETWORK} cassandra:3.11
+        CASSANDRA_HOST=cassandra$$
+    fi
+    echo "Wait 20 seconds"
+    sleep 20
+    docker exec cassandra$$ nodetool status
+    docker exec -i cassandra$$ cqlsh localhost <<EOF
 CREATE KEYSPACE pulsar_test_keyspace WITH replication = {'class':'SimpleStrategy', 'replication_factor':1};
 USE pulsar_test_keyspace;
 CREATE TABLE pulsar_test_table (key text PRIMARY KEY, col text);
 EOF
 
-cat > examples/cassandra-sink.yml <<EOF
+    cat > examples/cassandra-sink.yml <<EOF
 configs:
     roots: "${CASSANDRA_HOST}:9042"
     keyspace: "pulsar_test_keyspace"
@@ -309,30 +392,30 @@ configs:
     columnName: "col"
 EOF
 
-bin/pulsar-admin sink create --tenant public --namespace default --name cassandra-test-sink --sink-type cassandra --sink-config-file $PWD/examples/cassandra-sink.yml --inputs test_cassandra
-sleep 5
-bin/pulsar-admin sink get --tenant public --namespace default --name cassandra-test-sink
-sleep 5
-bin/pulsar-admin sink status --tenant public --namespace default --name cassandra-test-sink
+    bin/pulsar-admin sink create --tenant public --namespace default --name cassandra-test-sink --sink-type cassandra --sink-config-file $PWD/examples/cassandra-sink.yml --inputs test_cassandra
+    sleep 5
+    bin/pulsar-admin sink get --tenant public --namespace default --name cassandra-test-sink
+    sleep 5
+    bin/pulsar-admin sink status --tenant public --namespace default --name cassandra-test-sink
 
-for i in {0..10}; do bin/pulsar-client produce -m "key-$i" -n 1 test_cassandra; done
-sleep 5
+    for i in {0..10}; do bin/pulsar-client produce -m "key-$i" -n 1 test_cassandra; done
+    sleep 5
 
-bin/pulsar-admin sink status --tenant public --namespace default --name cassandra-test-sink
+    bin/pulsar-admin sink status --tenant public --namespace default --name cassandra-test-sink
 
-docker exec -i cassandra$$ cqlsh localhost > test_table.log <<EOF
+    docker exec -i cassandra$$ cqlsh localhost > test_table.log <<EOF
 use pulsar_test_keyspace;
 select * from pulsar_test_table;
 EOF
-cat test_table.log
-if [[ "$(grep "key-" test_table.log | wc -l)" -ne 11 ]]; then
-    echo "Cassandra sink failed to write to Cassandra"
-    exit 1
+    cat test_table.log
+    if [[ "$(grep "key-" test_table.log | wc -l)" -ne 11 ]]; then
+        echo "Cassandra sink failed to write to Cassandra"
+        exit 1
+    fi
+
+    bin/pulsar-admin sink delete --tenant public --namespace default --name cassandra-test-sink
+    sleep 5
 fi
-
-bin/pulsar-admin sink delete --tenant public --namespace default --name cassandra-test-sink
-
-sleep 5
 
 bin/pulsar-admin functions create --function-config-file $PWD/examples/example-function-config.yaml --jar $PWD/examples/api-examples.jar --name word_count --className org.apache.pulsar.functions.api.examples.WordCountFunction --inputs test_wordcount_src --output test_wordcount_dest
 
@@ -372,7 +455,13 @@ set +xe
 COMPLETED=1
 echo "All validation steps completed! (there are manual validation steps that are not automated)"
 
-mvn --version
+if [[ -n "$PULSAR_SRC_DIR" && -f "$PULSAR_SRC_DIR/gradlew" ]]; then
+    (cd "$PULSAR_SRC_DIR" && bash ./gradlew --version)
+elif command -v mvn &> /dev/null; then
+    mvn --version
+else
+    java -version
+fi
 
 if [[ ! $LOCAL ]]; then
 cat <<EOF
@@ -389,7 +478,11 @@ fi
 - Checked the signatures of the source and binary release artifacts
 - Ran pulsar standalone
   - Checked producer and consumer
-  - Verified the Cassandra connector
+$(
+if [[ "$VERIFY_CASSANDRA_CONNECTOR" == "true" ]]; then
+    echo "  - Verified the Cassandra connector"
+fi
+)
   - Verified the Stateful function
 
 ====================
