@@ -12,32 +12,63 @@ set -e
 
 # default lhotari/pulsar-release-validation version for images and scripts
 # this is bumped when there's a backwards incompatible change in the script or images
-scriptVersion=${PULSAR_RELEASE_VALIDATION_SCRIPT_VERSION:-"v1"}
+scriptVersion=${PULSAR_RELEASE_VALIDATION_SCRIPT_VERSION:-"v2"}
 
-# Docker image with maven repository cache to use
+# Docker image with maven and gradle repository caches to use
 imageName=${PULSAR_RELEASE_VALIDATION_IMAGE:-"lhotari/pulsar-release-validation:$scriptVersion"}
-# Docker image without maven repository cache to use
-baseImageName=${PULSAR_RELEASE_VALIDATION_BASE_IMAGE:-"lhotari/pulsar-release-validation-base:$scriptVersion"}
+# Docker image without repository caches to use
+baseImageName=${PULSAR_RELEASE_VALIDATION_BASE_IMAGE:-"lhotari/pulsar-release-validation-base:v1"}
 # Docker volume to use for caching maven dependencies, set to "none" to disable caching
 m2CacheVolumeName=${PULSAR_RELEASE_VALIDATION_M2_CACHE_VOLUME:-"pulsar_release_validation_m2_cache"}
+# Docker volume to use for caching Gradle dependencies, set to "none" to disable caching
+gradleCacheVolumeName=${PULSAR_RELEASE_VALIDATION_GRADLE_CACHE_VOLUME:-"pulsar_release_validation_gradle_cache"}
 
-if [[ -n "$baseImageName" && -n "$m2CacheVolumeName" && "$m2CacheVolumeName" != "none" ]]; then
-    echo "Using Maven repository cache volume: $m2CacheVolumeName"
-    if [[ -z "$(docker volume ls -q -f name=$m2CacheVolumeName)" ]]; then
-        echo "Volume $m2CacheVolumeName does not exist, creating it..."
-        docker volume create $m2CacheVolumeName || { echo "Error: Failed to create volume $m2CacheVolumeName" >&2; exit 1; }
-        echo "Pulling the image will take a while since it includes the majority of the maven dependencies required to build Pulsar..."
-        docker pull $imageName
-        # Docker will copy files from the image to the volume when the container is started and it already contains the files
-        echo "Copying maven repository cache to volume $m2CacheVolumeName..."
-        docker run --rm -v $m2CacheVolumeName:/root/.m2 $imageName /bin/bash -c "echo 'Files copied from $imageName to volume $m2CacheVolumeName'; rm -rf ~/.m2/repository/org/apache/pulsar; du -hs /root/.m2"
+if [[ -n "$baseImageName" ]]; then
+    volumeMountOptions=()
+    pulled_image=false
+    if [[ -n "$m2CacheVolumeName" && "$m2CacheVolumeName" != "none" ]]; then
+        echo "Using Maven repository cache volume: $m2CacheVolumeName"
+        if [[ -z "$(docker volume ls -q -f name=$m2CacheVolumeName)" ]]; then
+            echo "Volume $m2CacheVolumeName does not exist, creating it..."
+            docker volume create $m2CacheVolumeName || { echo "Error: Failed to create volume $m2CacheVolumeName" >&2; exit 1; }
+            if [[ "$pulled_image" == false ]]; then
+                echo "Pulling the image will take a while since it includes the majority of the maven and gradle dependencies required to build Pulsar..."
+                docker pull $imageName
+                pulled_image=true
+            fi
+            # Docker will copy files from the image to the volume when the container is started and it already contains the files
+            echo "Copying maven repository cache to volume $m2CacheVolumeName..."
+            docker run --rm -v $m2CacheVolumeName:/root/.m2 $imageName /bin/bash -c "echo 'Files copied from $imageName to volume $m2CacheVolumeName'; rm -rf ~/.m2/repository/org/apache/pulsar; du -hs /root/.m2"
+        fi
+        volumeMountOptions+=("--volume" "$m2CacheVolumeName:/root/.m2")
+    else
+        echo "Maven repository cache volume is disabled."
     fi
-    imageName="$baseImageName"
-    volumeMountOption="--volume $m2CacheVolumeName:/root/.m2"
-    echo "Using image $imageName with mounted volume $m2CacheVolumeName"
+    if [[ -n "$gradleCacheVolumeName" && "$gradleCacheVolumeName" != "none" ]]; then
+        echo "Using Gradle cache volume: $gradleCacheVolumeName"
+        if [[ -z "$(docker volume ls -q -f name=$gradleCacheVolumeName)" ]]; then
+            echo "Volume $gradleCacheVolumeName does not exist, creating it..."
+            docker volume create $gradleCacheVolumeName || { echo "Error: Failed to create volume $gradleCacheVolumeName" >&2; exit 1; }
+            if [[ "$pulled_image" == false ]]; then
+                echo "Pulling the image will take a while since it includes the majority of the maven and gradle dependencies required to build Pulsar..."
+                docker pull $imageName
+                pulled_image=true
+            fi
+            echo "Copying Gradle cache to volume $gradleCacheVolumeName..."
+            docker run --rm -v $gradleCacheVolumeName:/root/.gradle $imageName /bin/bash -c "echo 'Files copied from $imageName to volume $gradleCacheVolumeName'; du -hs /root/.gradle"
+        fi
+        volumeMountOptions+=("--volume" "$gradleCacheVolumeName:/root/.gradle")
+    else
+        echo "Gradle cache volume is disabled."
+    fi
+    if [[ ${#volumeMountOptions[@]} -gt 0 ]]; then
+        imageName="$baseImageName"
+        echo "Using image $imageName with mounted cache volumes"
+    else
+        echo "Cache volumes are disabled. Using image $imageName"
+    fi
 else
-    volumeMountOption=""
-    echo "Maven repository cache volume is disabled. Using image $imageName"
+    echo "Base image is disabled. Using image $imageName"
 fi
 
 docker pull $imageName
@@ -73,7 +104,7 @@ echo "Running validation script in container..."
 
 # Run the container and capture its ID
 docker run -it --name $containerName --privileged -v /var/run/docker.sock:/var/run/docker.sock \
-  --rm $volumeMountOption --network $DOCKER_NETWORK -e DOCKER_NETWORK=$DOCKER_NETWORK $imageName \
+  --rm "${volumeMountOptions[@]}" --network $DOCKER_NETWORK -e DOCKER_NETWORK=$DOCKER_NETWORK $imageName \
   bash -c 'set -e
 scriptUrl="$1"
 shift
@@ -88,11 +119,8 @@ pulsarVersion=$1
 releaseCandidateNumber=$2
 if [[ -n "$pulsarVersion" && -n "$releaseCandidateNumber" ]]; then
     echo "Running validation for Pulsar ${pulsarVersion}-candidate-${releaseCandidateNumber}"
-    # use java 17 for 3.0.x releases
-    if [[ "$pulsarVersion" == *"3.0."* ]]; then
-        echo "Using Java 17"
-        sdk u java 17
-    fi
+    echo "Using Java 21"
+    sdk u java 21
 fi
 # Pulsar build requires a lot of memory due to unefficient NAR file creation https://github.com/apache/nifi-maven/pull/35#issuecomment-2116764510
 export MAVEN_OPTS="-Xss1500k -XX:MaxRAMPercentage=70.0 -XX:+UnlockDiagnosticVMOptions -XX:GCLockerRetryAllocationCount=100"

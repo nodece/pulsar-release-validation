@@ -18,12 +18,13 @@ These scripts support both Unix-like systems (Bash) and Windows (PowerShell).
 +
 [source,shell]
 ----
-docker run --privileged -v /var/run/docker.sock:/var/run/docker.sock --rm -it lhotari/pulsar-release-validation:1 docker ps
+docker run --privileged -v /var/run/docker.sock:/var/run/docker.sock --rm -it lhotari/pulsar-release-validation:v2 docker ps
 ----
 * Bash (for Unix-like systems) or PowerShell 7+ (for Windows)
 * Fast internet connection for downloading the validation docker image and Pulsar release
-** The link:https://hub.docker.com/r/lhotari/pulsar-release-validation/tags[validation docker image (≈2.5GB)] includes a snapshot of the majority of the maven dependencies required to build Pulsar.
-** The Pulsar build will download the remaining dependencies (≈0.7GB) at build time.
+** The link:https://hub.docker.com/r/lhotari/pulsar-release-validation/tags[validation docker image] includes a snapshot of the majority of the maven dependencies (for Pulsar 4.x) and Gradle dependencies (for Pulsar 5.x) required to build Pulsar.
+** The Pulsar build will download the remaining dependencies at build time.
+** The validation scripts use Java 21 for all Pulsar versions.
 
 [[usage]]
 == Usage
@@ -99,45 +100,49 @@ Examples:
 ----
 
 [[maven-cache]]
-=== Maven Repository Cache
+=== Dependency Cache
 
-The validation script will use a persistent Docker volume to hold a Maven repository cache to speed up the build process of subsequent release candidate validations.
-The cache volume is named `pulsar_release_validation_m2_cache`. It is created automatically when the first release candidate validation is run.
-The volume's contents are primed with the maven dependencies included in the validation docker image. However, since it doesn't include all dependencies, the cache volume solution effectively prevents the "downloading the internet" problem when validating release candidates.
+The validation script uses persistent Docker volumes to hold Maven and Gradle repository caches to speed up the build process of subsequent release candidate validations.
+The Maven cache volume is named `pulsar_release_validation_m2_cache` and is mounted at `/root/.m2` for Pulsar 4.x and earlier releases.
+The Gradle cache volume is named `pulsar_release_validation_gradle_cache` and is mounted at `/root/.gradle` for Pulsar 5.x and later releases.
+The volumes are created automatically when the first release candidate validation is run.
+The volumes' contents are primed with the maven and Gradle dependencies included in the validation docker image. However, since the images don't include all dependencies, the cache volume solution effectively prevents the "downloading the internet" problem when validating release candidates.
 
-If you'd like to delete the cache volume, you can do so with the following command:
-
-[source,shell]
-----
-docker volume rm pulsar_release_validation_m2_cache
-----
-
-To verify the disk usage of the cache volume, you can run the following command:
+If you'd like to delete the cache volumes, you can do so with the following command:
 
 [source,shell]
 ----
-docker system df -v | grep pulsar_release_validation_m2_cache
+docker volume rm pulsar_release_validation_m2_cache pulsar_release_validation_gradle_cache
 ----
 
-To get a shell into a container with the cache volume mounted, you can run the following command:
+To verify the disk usage of the cache volumes, you can run the following command:
 
 [source,shell]
 ----
-docker run --rm -it -v pulsar_release_validation_m2_cache:/root/.m2 lhotari/pulsar-release-validation-base /bin/bash
+docker system df -v | grep -E "pulsar_release_validation_(m2|gradle)_cache"
 ----
 
-In the container shell, you can then inspect the contents of the cache volume:
+To get a shell into a container with the cache volumes mounted, you can run the following command:
+
+[source,shell]
+----
+docker run --rm -it -v pulsar_release_validation_m2_cache:/root/.m2 -v pulsar_release_validation_gradle_cache:/root/.gradle lhotari/pulsar-release-validation-base /bin/bash
+----
+
+In the container shell, you can inspect the contents of the cache volumes with:
 
 [source,shell]
 ----
 find /root/.m2/repository
+find /root/.gradle/caches
 ----
 
-To disable the Maven repository cache, set the following environment variable:
+To disable the Maven repository cache or Gradle cache, set the following environment variables:
 
 [source,shell]
 ----
 export PULSAR_RELEASE_VALIDATION_M2_CACHE_VOLUME=none
+export PULSAR_RELEASE_VALIDATION_GRADLE_CACHE_VOLUME=none
 ----
 
 [[alternative-validation]]
@@ -183,7 +188,7 @@ Pick a VM with at least:
 * 4 CPU cores / 8 virtual CPUs
 * 30GB of disk space (choose larger size for better performance)
 
-Release validation for a single release candidate takes about 15 minutes when running on an `e2-highcpu-8` VM in GCP with 200GB of pd-ssd disk space. With low-resource VMs, the validation can take a very long time. That's why it's recommended to run the validation in a cloud VM with sufficient resources. The VM can be deleted after the validation is complete, so the cost is minimal for a single validation run. The VM disk can be snapshotted to retain the configuration and Maven cache for subsequent validation runs. Keeping the disk snapshot will cost less than $1 per month on GCP (depending on the snapshot size).
+Release validation for a single release candidate takes about 15 minutes when running on an `e2-highcpu-8` VM in GCP with 200GB of pd-ssd disk space. With low-resource VMs, the validation can take a very long time. That's why it's recommended to run the validation in a cloud VM with sufficient resources. The VM can be deleted after the validation is complete, so the cost is minimal for a single validation run. The VM disk can be snapshotted to retain the configuration and Maven and Gradle caches for subsequent validation runs. Keeping the disk snapshot will cost less than $1 per month on GCP (depending on the snapshot size).
 
 The instructions below provide specifics for GCP, but similar approaches can be used on AWS and Azure with their respective CLI tools and VM offerings.
 
@@ -191,7 +196,7 @@ The instructions below provide specifics for GCP, but similar approaches can be 
 === Creating a VM in GCP
 
 On GCP, `e2-highcpu-8` with 200GB of pd-ssd disk space is a good choice for running the validation script (about $0.24 hourly rate).
-The 200GB disk space is recommended due to better disk I/O performance of larger disks. After running the validation script, you can stop the VM, create a snapshot of the VM's disk to retain the configuration and Maven cache before deleting the VM and the disk. Keeping the disk snapshot costs less than $1 per month.
+The 200GB disk space is recommended due to better disk I/O performance of larger disks. After running the validation script, you can stop the VM, create a snapshot of the VM's disk to retain the configuration and Maven and Gradle caches before deleting the VM and the disk. Keeping the disk snapshot costs less than $1 per month.
 There are more details in the <<cost-considerations,cost considerations section>>.
 
 [[gcp-signup]]
@@ -454,7 +459,7 @@ tmux attach
 [[create-snapshot]]
 ==== Creating a Disk Snapshot on GCP
 
-After validating a release, you can create a snapshot of the VM's disk to retain the configuration and Maven cache:
+After validating a release, you can create a snapshot of the VM's disk to retain the configuration and Maven and Gradle caches:
 
 [source,shell]
 ----
@@ -471,7 +476,7 @@ gcloud compute snapshots delete pulsar-release-validation-snapshot
 # Create a snapshot of the VM's disk
 gcloud compute disks snapshot $BOOT_DISK_NAME \
   --snapshot-names=pulsar-release-validation-snapshot \
-  --description="Snapshot of Pulsar Release Validation VM with Maven cache"
+  --description="Snapshot of Pulsar Release Validation VM with Maven and Gradle caches"
 ----
 
 [[delete-vm]]
@@ -519,6 +524,6 @@ Updated prices are available at link:https://cloud.google.com/compute/vm-instanc
 * *Approach Comparison*:
 ** *Stopped VM*: This will cost about $34 per month for the disk.
 ** *Without Snapshot*: Each time you need to validate a release, you create a new VM and go through the entire setup process, including downloading and configuring all dependencies.
-** *With Snapshot*: You pay a small monthly fee (<$1) to store the snapshot but save significant time and bandwidth when validating new releases, as the VM will already have Docker installed, system tuned, and Maven dependencies cached.
+** *With Snapshot*: You pay a small monthly fee (<$1) to store the snapshot but save significant time and bandwidth when validating new releases, as the VM will already have Docker installed, system tuned, and Maven and Gradle dependencies cached.
 
-This snapshot approach is particularly beneficial for frequent release validation or for users with limited bandwidth, as it eliminates the need to repeatedly download large Maven dependencies.
+This snapshot approach is particularly beneficial for frequent release validation or for users with limited bandwidth, as it eliminates the need to repeatedly download large Maven and Gradle dependencies.
