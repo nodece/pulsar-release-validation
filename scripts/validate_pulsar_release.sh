@@ -304,9 +304,22 @@ else
 fi
 trap kill_processes EXIT
 
-while ! grep -q "messaging service is ready" standalone.log; do
+STANDALONE_STARTUP_TIMEOUT=${PULSAR_STANDALONE_STARTUP_TIMEOUT_SECONDS:-600}
+STANDALONE_WAIT_SECONDS=0
+while ! grep -qi "messaging service is ready" standalone.log; do
+    if [[ -n "$PULSAR_PID" ]] && ! kill -0 "$PULSAR_PID" 2>/dev/null; then
+        echo "Pulsar standalone exited before becoming ready. Last lines of standalone.log:" >&2
+        tail -n 100 standalone.log >&2 || true
+        exit 1
+    fi
+    if (( STANDALONE_WAIT_SECONDS >= STANDALONE_STARTUP_TIMEOUT )); then
+        echo "Timed out waiting for Pulsar standalone to start after ${STANDALONE_STARTUP_TIMEOUT} seconds. Last lines of standalone.log:" >&2
+        tail -n 100 standalone.log >&2 || true
+        exit 1
+    fi
     echo "Waiting for Pulsar standalone to start"
     sleep 3
+    STANDALONE_WAIT_SECONDS=$((STANDALONE_WAIT_SECONDS + 3))
 done
 
 curl http://${PULSAR_HOST}:8080/status.html
