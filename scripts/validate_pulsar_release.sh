@@ -4,7 +4,7 @@
 # https://pulsar.apache.org/contribute/validate-release-candidate/
 # Script supports Linux and MacOS
 # Tested with MacOS with the following homebrew packages:
-# brew install wget gnupg coreutils jq
+# brew install wget gnupg coreutils jq zip
 # In Linux, you will need curl, jq, wget, netcat, zip, gpg packages installed.
 # Installing the packages for Ubuntu:
 # sudo apt-get install wget gpg netcat-openbsd curl jq zip
@@ -28,11 +28,18 @@ is_pulsar_5_or_later() {
 
 check_java_requirement() {
     local java_version
-    java_version=$(java -version 2>&1 | head -n 1 || true)
+    if ! java_version=$(java -version 2>&1); then
+        echo "Java 21 is required for Pulsar release validation, but 'java -version' failed." >&2
+        return 1
+    fi
     local java_major
-    java_major=$(echo "$java_version" | sed -E 's/.*version "([0-9]+).*/\1/')
-    if [[ "$java_major" =~ ^[0-9]+$ ]] && [[ "$java_major" != "21" ]]; then
-        echo "Java 21 is required for Pulsar release validation. Found: $java_version" >&2
+    java_major=$(printf '%s\n' "$java_version" | sed -nE 's/.*version "([0-9]+).*/\1/p' | head -n 1)
+    if [[ -z "$java_major" ]]; then
+        echo "Unable to determine the Java version from 'java -version' output." >&2
+        return 1
+    fi
+    if [[ "$java_major" != "21" ]]; then
+        echo "Java 21 is required for Pulsar release validation. Found: $(printf '%s\n' "$java_version" | head -n 1)" >&2
         echo "Switch to Java 21 (for example: sdk use java 21) and retry." >&2
         return 1
     fi
@@ -72,7 +79,7 @@ if [[ ! $CHECK_PARAMS ]]; then
             if [[ "$OSTYPE" == "darwin"* ]]; then
                 echo "Tested with MacOS and homebrew."
                 echo "Go to https://brew.sh/ and install homebrew then run:"
-                echo "brew install wget gnupg coreutils jq"
+                echo "brew install wget gnupg coreutils jq zip"
             elif [[ "$OSTYPE" == "linux"* ]]; then
                 echo "Tested with Ubuntu with the following packages:"
                 echo "sudo apt-get install wget gpg netcat-openbsd curl jq zip"
@@ -196,17 +203,21 @@ else
     WORKING_DIR=${3:-"${WORKING_DIR}"}
 
     if [[ ! -f "$DISTFILE" ]]; then
-        echo "Usage: $(basename "$0") --local <apache-pulsar-*-bin.tar.gz> <pulsar-io-cassandra-*.nar> (<working_dir>)"
+        echo "Usage: $(basename "$0") --local <apache-pulsar-*-bin.tar.gz> [pulsar-io-cassandra-*.nar] (<working_dir>)"
+        echo "The Cassandra connector NAR is optional for Pulsar 5.0+."
         exit 1
     fi
 
     LOCAL_VERSION=$(basename "$DISTFILE" | sed -n 's/^apache-pulsar-\(.*\)-bin\.tar\.gz$/\1/p')
     if is_pulsar_5_or_later "$LOCAL_VERSION"; then
-        if [[ -n "$CASSANDRA_NAR_FILE" && -f "$CASSANDRA_NAR_FILE" ]]; then
+        if [[ -n "$CASSANDRA_NAR_FILE" ]]; then
+            if [[ ! -f "$CASSANDRA_NAR_FILE" ]]; then
+                echo "Cassandra connector NAR file not found: $CASSANDRA_NAR_FILE" >&2
+                exit 1
+            fi
             VERIFY_CASSANDRA_CONNECTOR=true
         else
             VERIFY_CASSANDRA_CONNECTOR=false
-            CASSANDRA_NAR_FILE=""
         fi
     else
         if [[ ! -f "$CASSANDRA_NAR_FILE" ]]; then
@@ -253,7 +264,11 @@ kill_processes() {
     else
         echo "In case of transient errors in validation, you can retry with this command:"
         echo "rm -rf $WORKING_DIR"
-        echo "$0" --local "$DISTFILE" "$CASSANDRA_NAR_FILE"
+        if [[ -n "$CASSANDRA_NAR_FILE" ]]; then
+            echo "$0" --local "$DISTFILE" "$CASSANDRA_NAR_FILE"
+        else
+            echo "$0" --local "$DISTFILE"
+        fi
     fi
     echo "Delete working directory manually to clean up:"
     echo "rm -rf $WORKING_DIR"

@@ -13,7 +13,7 @@ These scripts support both Unix-like systems (Bash) and Windows (PowerShell).
 == Prerequisites
 
 * Docker with docker-in-docker support for running the validation script that launches a Cassandra container inside a container
-** This is required for the validation script to work
+** Required for Pulsar releases before 5.0 that include IO connectors; connector validation is skipped for Pulsar 5.0+
 ** You can test docker-in-docker support with this command:
 +
 [source,shell]
@@ -22,7 +22,7 @@ docker run --privileged -v /var/run/docker.sock:/var/run/docker.sock --rm -it lh
 ----
 * Bash (for Unix-like systems) or PowerShell 7+ (for Windows)
 * Fast internet connection for downloading the validation docker image and Pulsar release
-* The validation scripts use Java 21 for all Pulsar versions.
+* The validation scripts use Java 21 (Pulsar 3.3.x and later; Pulsar 3.0.x-3.2.x require Java 17).
 
 [[usage]]
 == Usage
@@ -32,6 +32,7 @@ docker run --privileged -v /var/run/docker.sock:/var/run/docker.sock --rm -it lh
 Starting with Pulsar 5.0, IO connectors are released separately in `apache/pulsar-connectors` (PIP-465).
 The validation script skips Cassandra connector validation for Pulsar 5.0+ and validates only the core release artifacts.
 Connectors should be validated separately as part of the `pulsar-connectors` release.
+In `--local` mode, a connector NAR can still be supplied explicitly to include connector validation.
 ====
 
 [[repo-setup]]
@@ -60,8 +61,8 @@ Examples:
 
 [source,shell]
 ----
-# Validate release candidate 1 of version 3.0.10
-./scripts/validate_pulsar_release_in_docker.sh 3.0.10 1 | tee validate_pulsar_release_`date +%Y-%m-%d_%H-%M-%S`.log
+# Validate release candidate 2 of version 5.0.2
+./scripts/validate_pulsar_release_in_docker.sh 5.0.2 2 | tee validate_pulsar_release_`date +%Y-%m-%d_%H-%M-%S`.log
 
 # Validate release candidate 2 of version 3.3.5
 ./scripts/validate_pulsar_release_in_docker.sh 3.3.5 2 | tee validate_pulsar_release_`date +%Y-%m-%d_%H-%M-%S`.log
@@ -94,8 +95,8 @@ Examples:
 
 [source,powershell]
 ----
-# Validate release candidate 1 of version 3.0.10
-.\scripts\validate_pulsar_release_in_docker.ps1 3.0.10 1 | Tee-Object -FilePath "validate_pulsar_release_$(Get-Date -Format 'yyyy-MM-dd_HH-mm-ss').log"
+# Validate release candidate 2 of version 5.0.2
+.\scripts\validate_pulsar_release_in_docker.ps1 5.0.2 2 | Tee-Object -FilePath "validate_pulsar_release_$(Get-Date -Format 'yyyy-MM-dd_HH-mm-ss').log"
 
 # Validate release candidate 2 of version 3.3.5
 .\scripts\validate_pulsar_release_in_docker.ps1 3.3.5 2 | Tee-Object -FilePath "validate_pulsar_release_$(Get-Date -Format 'yyyy-MM-dd_HH-mm-ss').log"
@@ -121,8 +122,8 @@ Examples:
 
 [source,shell]
 ----
-# Validate release candidate 1 of version 3.0.10
-./scripts/validate_pulsar_release.sh 3.0.10 1 | tee validate_pulsar_release_`date +%Y-%m-%d_%H-%M-%S`.log
+# Validate release candidate 2 of version 5.0.2
+./scripts/validate_pulsar_release.sh 5.0.2 2 | tee validate_pulsar_release_`date +%Y-%m-%d_%H-%M-%S`.log
 
 # Validate release candidate 2 of version 3.3.5
 ./scripts/validate_pulsar_release.sh 3.3.5 2 | tee validate_pulsar_release_`date +%Y-%m-%d_%H-%M-%S`.log
@@ -147,7 +148,7 @@ Pick a VM with at least:
 * 4 CPU cores / 8 virtual CPUs
 * 30GB of disk space (choose larger size for better performance)
 
-Release validation for a single release candidate takes about 15 minutes when running on an `e2-highcpu-8` VM in GCP with 200GB of pd-ssd disk space. With low-resource VMs, the validation can take a very long time. That's why it's recommended to run the validation in a cloud VM with sufficient resources. The VM can be deleted after the validation is complete, so the cost is minimal for a single validation run. The VM disk can be snapshotted to retain the configuration and Maven and Gradle caches for subsequent validation runs. Keeping the disk snapshot will cost less than $1 per month on GCP (depending on the snapshot size).
+Release validation for a single release candidate takes about 15 minutes when running on an `e2-highcpu-8` VM in GCP with 200GB of pd-ssd disk space. With low-resource VMs, the validation can take a very long time. That's why it's recommended to run the validation in a cloud VM with sufficient resources. The VM can be deleted after the validation is complete, so the cost is minimal for a single validation run. The VM disk can be snapshotted to retain the configuration for subsequent validation runs. Keeping the disk snapshot will cost less than $1 per month on GCP (depending on the snapshot size).
 
 The instructions below provide specifics for GCP, but similar approaches can be used on AWS and Azure with their respective CLI tools and VM offerings.
 
@@ -155,7 +156,7 @@ The instructions below provide specifics for GCP, but similar approaches can be 
 === Creating a VM in GCP
 
 On GCP, `e2-highcpu-8` with 200GB of pd-ssd disk space is a good choice for running the validation script (about $0.24 hourly rate).
-The 200GB disk space is recommended due to better disk I/O performance of larger disks. After running the validation script, you can stop the VM, create a snapshot of the VM's disk to retain the configuration and Maven and Gradle caches before deleting the VM and the disk. Keeping the disk snapshot costs less than $1 per month.
+The 200GB disk space is recommended due to better disk I/O performance of larger disks. After running the validation script, you can stop the VM, create a snapshot of the VM's disk to retain the configuration before deleting the VM and the disk. Keeping the disk snapshot costs less than $1 per month.
 There are more details in the <<cost-considerations,cost considerations section>>.
 
 [[gcp-signup]]
@@ -418,7 +419,7 @@ tmux attach
 [[create-snapshot]]
 ==== Creating a Disk Snapshot on GCP
 
-After validating a release, you can create a snapshot of the VM's disk to retain the configuration and Maven and Gradle caches:
+After validating a release, you can create a snapshot of the VM's disk to retain the VM configuration:
 
 [source,shell]
 ----
@@ -435,7 +436,7 @@ gcloud compute snapshots delete pulsar-release-validation-snapshot
 # Create a snapshot of the VM's disk
 gcloud compute disks snapshot $BOOT_DISK_NAME \
   --snapshot-names=pulsar-release-validation-snapshot \
-  --description="Snapshot of Pulsar Release Validation VM with Maven and Gradle caches"
+  --description="Snapshot of Pulsar Release Validation VM"
 ----
 
 [[delete-vm]]
@@ -483,6 +484,6 @@ Updated prices are available at link:https://cloud.google.com/compute/vm-instanc
 * *Approach Comparison*:
 ** *Stopped VM*: This will cost about $34 per month for the disk.
 ** *Without Snapshot*: Each time you need to validate a release, you create a new VM and go through the entire setup process, including downloading and configuring all dependencies.
-** *With Snapshot*: You pay a small monthly fee (<$1) to store the snapshot but save significant time and bandwidth when validating new releases, as the VM will already have Docker installed, system tuned, and Maven and Gradle dependencies cached.
+** *With Snapshot*: You pay a small monthly fee (<$1) to store the snapshot but save significant time and bandwidth when validating new releases, as the VM will already have Docker installed and be system tuned.
 
-This snapshot approach is particularly beneficial for frequent release validation or for users with limited bandwidth, as it eliminates the need to repeatedly download large Maven and Gradle dependencies.
+This snapshot approach is particularly beneficial for frequent release validation or for users with limited bandwidth, as it eliminates the need to repeatedly set up the validation environment.

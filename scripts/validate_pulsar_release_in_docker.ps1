@@ -18,18 +18,17 @@ if ($psVersion.Major -lt 7) {
 # Enable strict mode
 $ErrorActionPreference = 'Stop'
 
-# default lhotari/pulsar-release-validation version for images and scripts
-# this is bumped when there's a backwards incompatible change in the script or images
-$scriptVersion = $env:PULSAR_RELEASE_VALIDATION_SCRIPT_VERSION ?? "v2"
-
 # Docker image to use
 $imageName = $env:PULSAR_RELEASE_VALIDATION_IMAGE ?? "lhotari/pulsar-release-validation-base:v1"
 
-docker pull $imageName
+# Use the validation script from the same directory as this script
+$validationScript = Join-Path $PSScriptRoot "validate_pulsar_release.sh"
+if (-not (Test-Path $validationScript)) {
+    Write-Error "Validation script not found: $validationScript"
+    exit 1
+}
 
-# Url for the validate_pulsar_release.sh script
-$scriptUrl = $env:PULSAR_RELEASE_VALIDATION_SCRIPT ?? "https://raw.githubusercontent.com/lhotari/pulsar-release-validation/refs/tags/$scriptVersion/scripts/validate_pulsar_release.sh"
-Write-Host "Using validation script: $scriptUrl"
+docker pull $imageName
 
 # Create unique docker network
 $DockerNetwork = "pulsar_network_$(Get-Random)"
@@ -50,26 +49,19 @@ try {
     # Run with error checking and more verbose output
     $dockerCmd = @'
 set -e
-scriptUrl="$1"
-shift
-echo "Downloading validation script $scriptUrl..."
-mkdir -p /pulsar_validation
-curl -s -f -o /pulsar_validation/validate_pulsar_release.sh "$scriptUrl" || { echo "Failed to download script"; exit 1; }
-echo "Making script executable..."
-chmod +x /pulsar_validation/validate_pulsar_release.sh
-echo "Running validation script with arguments: $@"
 source "${SDKMAN_DIR}/bin/sdkman-init.sh"
+echo "Using Java 21"
+sdk u java 21
 pulsarVersion=$1
 releaseCandidateNumber=$2
 if [[ -n "$pulsarVersion" && -n "$releaseCandidateNumber" ]]; then
     echo "Running validation for Pulsar ${pulsarVersion}-candidate-${releaseCandidateNumber}"
-    echo "Using Java 21"
-    sdk u java 21
 fi
+echo "Running validation script with arguments: $@"
 # Pulsar build requires a lot of memory due to unefficient NAR file creation https://github.com/apache/nifi-maven/pull/35#issuecomment-2116764510
 export MAVEN_OPTS="-Xss1500k -XX:MaxRAMPercentage=70.0 -XX:+UnlockDiagnosticVMOptions -XX:GCLockerRetryAllocationCount=100"
 set +e
-/pulsar_validation/validate_pulsar_release.sh "$@"
+bash /tmp/validate_pulsar_release.sh "$@"
 retval=$?
 exit $retval
 '@
@@ -78,8 +70,9 @@ exit $retval
 
     # Run the container and capture its ID
     docker run -it --init --name $containerName --privileged -v /var/run/docker.sock:/var/run/docker.sock `
-      --network $DockerNetwork -e DOCKER_NETWORK=$DockerNetwork $imageName `
-      bash -c $dockerCmd bash "$scriptUrl" @args
+      --network $DockerNetwork -e DOCKER_NETWORK=$DockerNetwork `
+      -v "${validationScript}:/tmp/validate_pulsar_release.sh:ro" $imageName `
+      bash -c $dockerCmd bash @args
     
     if ($LASTEXITCODE -ne 0) {
         Write-Error "Docker container exited with error code $LASTEXITCODE"
